@@ -136,3 +136,44 @@ scope that the list route already enforces.
 **Test** — `test/access.test.js` (manager list scoped; manager blocked from
 another team's detail and notes; member detail scoped; admin keeps full
 access).
+
+---
+
+## 5. Old notes show up empty (note content never backfilled)
+
+**How found**
+
+Read the migration chain. `003_notes_content.sql` adds the `content` column
+and then runs:
+
+```sql
+UPDATE notes SET content = body WHERE content IS NOT NULL;
+```
+
+A column that was just added is NULL for every existing row, so
+`WHERE content IS NOT NULL` matched **zero rows** — the backfill was a no-op.
+The detail API returns `notes.content AS text`, so every note written before
+the migration renders empty. The test
+`test/migrations.test.js › migration 004 backfills note content left NULL by
+003` rebuilds the exact production state (001–003 applied, an old note with
+only `body`) and fails until the backfill actually runs.
+
+**Cause**
+
+The `WHERE` clause was inverted: it should have been `WHERE content IS NULL`.
+A second, related gap: `server/seed.js` inserted notes with `body` only, so
+freshly seeded databases had the same NULL-content problem (399 of 399 seeded
+notes, caught by the second test in the same file).
+
+**Fix**
+
+- Migrations 001–003 are already applied in production and `migrate()`
+  records them in `schema_migrations`, so 003 is **not edited**. The
+  correction ships as a new `server/migrations/004_backfill_notes_content.sql`
+  (`UPDATE notes SET content = body WHERE content IS NULL AND body IS NOT
+  NULL`), which runs once on every environment.
+- `server/seed.js` now writes `content` alongside `body`.
+
+**Test** — `test/migrations.test.js` (replays 001–003 + an old note, asserts
+004 is the only migration applied by the real dir and backfills the row;
+seeds a throwaway database and asserts no note has NULL content).
