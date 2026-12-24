@@ -72,3 +72,31 @@ the one explicit-`+05:30` IST helper reused by the digest too).
 
 **Test** — `test/stats.test.js` (two cases: count survives a second server
 copy sharing the database; only today's IST leads are counted).
+
+---
+
+## 3. The leads list is slow (N+1 queries)
+
+**How found**
+
+Read `GET /api/leads` in `server/app.js`: after fetching the page of leads it
+looped over every row and ran two more queries per lead. The test
+`test/lead-list.test.js › lead list uses a constant number of queries, not
+two per lead` spies on `db.prepare` and counts: the old code issued **12
+queries for 5 leads** (`1 + 5 × 2`), the fixed code issues 2.
+
+**Cause**
+
+Classic N+1: one `SELECT name FROM users …` (owner) and one
+`SELECT COUNT(*) FROM notes …` per lead. Production's round trips take ~10 ms
+each, so a 50-lead page did ~100 extra queries ≈ a second of pure waiting per
+page load.
+
+**Fix**
+
+Replace the loop with a single query: `LEFT JOIN users` for `owner_name` and
+a correlated `COUNT(*)` subquery for `notes_count`
+(`server/app.js`). Response shape is unchanged (`owner_name`, `notes_count`).
+
+**Test** — `test/lead-list.test.js` (asserts a constant query count for 5
+leads and that `owner_name` / `notes_count` are still populated).
