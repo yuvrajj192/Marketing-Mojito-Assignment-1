@@ -41,3 +41,34 @@ midnight no matter what timezone the process runs in.
 
 **Test** — `test/digest.test.js` (two cases: window boundaries under a UTC
 clock, and a 1 AM IST lead appearing in the next morning's digest).
+
+---
+
+## 2. The dashboard's "leads today" resets to 0
+
+**How found**
+
+Read the `/api/stats` route in `server/app.js` and saw the count was kept in a
+process-local variable (`let leadsToday = 0`) that only increments on POSTs
+handled by *that* process. The test
+`test/stats.test.js › stats count survives a second server copy sharing the
+same database` reproduces it: submit a lead through one server, ask a second
+server over the same database for `/api/stats` — it answers `0`.
+
+**Cause**
+
+The counter lived in memory inside `createApp()`. Production runs several
+Lambda copies against one database, and a frozen Lambda instance wakes with
+empty memory, so whichever copy answers `/api/stats` had usually never seen
+the POSTs and reported 0. The counter also reset on `toDateString()`
+(server-local midnight), which is not IST midnight.
+
+**Fix**
+
+Delete the in-memory counter and count from the database instead: a single
+`SELECT COUNT(*)` over `leads.created_at` in today's IST window
+(`istMidnight(clock())`, exported from `server/lib/digest.js`, which now owns
+the one explicit-`+05:30` IST helper reused by the digest too).
+
+**Test** — `test/stats.test.js` (two cases: count survives a second server
+copy sharing the database; only today's IST leads are counted).
