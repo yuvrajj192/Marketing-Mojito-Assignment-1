@@ -35,9 +35,10 @@ dropped from the 9 AM digest.
 
 **Fix**
 
-Give `start` the same explicit IST offset as `end`
-(`server/lib/digest.js`), so both ends of the window are anchored to IST
-midnight no matter what timezone the process runs in.
+Anchor both ends of the window to IST midnight explicitly. The final code
+extracts this into `istMidnight()` in `server/lib/digest.js` (the one
+`+05:30` helper, reused by fix #2 below) and derives `end` as
+`start + 24h − 1ms`, so the two ends can never drift apart again.
 
 **Test** — `test/digest.test.js` (two cases: window boundaries under a UTC
 clock, and a 1 AM IST lead appearing in the next morning's digest).
@@ -216,3 +217,15 @@ code could tell a retry from a new enquiry.
 back; distinct ids → 2 leads; missing `submission_id` → never deduped) and
 `test/migrations.test.js › migration 005 applies on a database that already
 has double-tap duplicates` (005 builds the index without deleting leads).
+
+---
+
+## Verification
+
+- `npm test` (the README command): **20 tests, 20 pass, 0 fail** — the 16 new
+  tests added by these six fixes plus the 4 that already existed.
+- Every new test was run against the unfixed code first and failed for the
+  reason recorded above (fix #3 was additionally verified by stashing the
+  patch: 12 queries for 5 leads before, 2 after).
+- Fixes are applied as small, separate commits, one per incident, in the
+  order documented here.
