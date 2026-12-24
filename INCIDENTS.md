@@ -175,5 +175,44 @@ notes, caught by the second test in the same file).
 - `server/seed.js` now writes `content` alongside `body`.
 
 **Test** — `test/migrations.test.js` (replays 001–003 + an old note, asserts
-004 is the only migration applied by the real dir and backfills the row;
-seeds a throwaway database and asserts no note has NULL content).
+the real migrations dir applies 004 and backfills the row; seeds a throwaway
+database and asserts no note has NULL content).
+
+---
+
+## 6. Double-tapping the form creates two leads and two emails
+
+**How found**
+
+Read `POST /api/leads` in `server/app.js`: it inserted a new row on every
+request with no check on `submission_id`, and `web/src/EnquiryForm.jsx` shows
+why that matters — the form keeps one `submission_id` for the whole fill and
+only rotates it *after* a successful response, so two taps of the button send
+the same id twice. The test
+`test/dedupe.test.js › double-tap with one submission_id creates a single
+lead and one email` posts the same body twice and fails on the unfixed code:
+2 leads, 2 thank-you emails.
+
+**Cause**
+
+`submission_id` existed in the schema but was never enforced or checked. The
+email was also sent *before* the insert, so there was no point at which the
+code could tell a retry from a new enquiry.
+
+**Fix**
+
+- New `server/migrations/005_unique_submission_id.sql`: a **partial** unique
+  index on `leads.submission_id` (`WHERE submission_id IS NOT NULL`, so rows
+  without an id are untouched). Because past double-taps may already have left
+  duplicates in production, the migration clears the *redundant* id on all but
+  the first row of each group instead of deleting leads, then builds the index.
+- `server/app.js`: insert first with
+  `ON CONFLICT (submission_id) WHERE submission_id IS NOT NULL DO NOTHING`.
+  If `changes === 0` it is a retry — respond 201 with the existing lead's id
+  (the UI shows "Thanks!" on both taps) and **skip the email**; the
+  thank-you mail is only sent when a row was actually inserted.
+
+**Test** — `test/dedupe.test.js` (double-tap → 1 lead + 1 email, same id
+back; distinct ids → 2 leads; missing `submission_id` → never deduped) and
+`test/migrations.test.js › migration 005 applies on a database that already
+has double-tap duplicates` (005 builds the index without deleting leads).

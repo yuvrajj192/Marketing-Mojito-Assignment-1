@@ -33,10 +33,44 @@ test('migration 004 backfills note content left NULL by 003', () => {
     assert.equal(before.content, null);
 
     // Applying the real migrations dir must run the new backfill (004).
-    assert.deepEqual(migrate(db, MIGRATIONS), ['004_backfill_notes_content.sql']);
+    const applied = migrate(db, MIGRATIONS);
+    assert.ok(applied.includes('004_backfill_notes_content.sql'), `applied: ${applied}`);
 
     const after = db.prepare('SELECT content FROM notes WHERE id = 1').get();
     assert.equal(after.content, 'Called the customer back');
+  } finally {
+    db.close();
+  }
+});
+
+test('migration 005 applies on a database that already has double-tap duplicates', () => {
+  // Rebuild production before the fix: 001-004 applied, two rows sharing the
+  // submission_id a double-tap produced.
+  const dir = mkdtempSync(join(tmpdir(), 'lead-desk-mig5-'));
+  for (const file of readdirSync(MIGRATIONS).sort().filter((f) => f.endsWith('.sql')).slice(0, 4)) {
+    writeFileSync(join(dir, file), readFileSync(join(MIGRATIONS, file), 'utf8'));
+  }
+
+  const db = openDb(':memory:');
+  try {
+    migrate(db, dir);
+    db.prepare("INSERT INTO users (id, name, email, role, team) VALUES (1, 'A', 'a@x.example', 'admin', 'sales')").run();
+    db.prepare("INSERT INTO leads (name, email, message, submission_id) VALUES ('Ada', 'a@x.example', 'hi', 'sub-9')").run();
+    db.prepare("INSERT INTO leads (name, email, message, submission_id) VALUES ('Ada', 'a@x.example', 'hi', 'sub-9')").run();
+
+    assert.deepEqual(migrate(db, MIGRATIONS), ['005_unique_submission_id.sql']);
+
+    // Both leads survive; only the redundant id is cleared, so the unique
+    // index exists and future double-taps are rejected.
+    const { total, withId } = db
+      .prepare("SELECT COUNT(*) AS total, SUM(submission_id IS NOT NULL) AS withId FROM leads WHERE message = 'hi'")
+      .get();
+    assert.equal(total, 2, 'duplicate leads must not be deleted');
+    assert.equal(withId, 1, 'only the first row keeps the submission_id');
+    assert.throws(
+      () => db.prepare("INSERT INTO leads (name, email, message, submission_id) VALUES ('B', 'b@x.example', 'hi', 'sub-9')").run(),
+      /UNIQUE/i,
+    );
   } finally {
     db.close();
   }
