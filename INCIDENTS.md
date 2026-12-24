@@ -100,3 +100,39 @@ a correlated `COUNT(*)` subquery for `notes_count`
 
 **Test** — `test/lead-list.test.js` (asserts a constant query count for 5
 leads and that `owner_name` / `notes_count` are still populated).
+
+---
+
+## 4. Managers (and lead detail/notes) bypass team scoping
+
+**How found**
+
+Read `server/lib/access.js` and `server/app.js`:
+
+- `leadScope()` returned `{ where: '1 = 1' }` for **both** admin and manager —
+  so a manager's lead list was every lead in the company, contradicting the
+  comment right above it ("manager - every lead in their team").
+- `GET /api/leads/:id` and `POST /api/leads/:id/notes` never called
+  `leadScope` at all — any signed-in user (manager *or* member) could open or
+  annotate any lead by id, even one invisible in their own list.
+
+`test/access.test.js` reproduces all four ways in (4 tests fail before the
+fix; the admin regression test passes both before and after).
+
+**Cause**
+
+Two separate misses: the manager branch of `leadScope` was grouped with
+admin, and the detail/notes routes looked leads up by id only, ignoring the
+scope that the list route already enforces.
+
+**Fix**
+
+- `server/lib/access.js`: manager now gets `leads.team = ?` with their team.
+- `server/app.js`: the detail and notes routes fetch the lead through the
+  same `leadScope` (`WHERE id = ? AND ${scope.where}`) and return the usual
+  404 when it is out of scope — 404 rather than 403 so the response does not
+  leak whether the lead exists in another team.
+
+**Test** — `test/access.test.js` (manager list scoped; manager blocked from
+another team's detail and notes; member detail scoped; admin keeps full
+access).
